@@ -7,7 +7,14 @@
 (define-constant err-invalid-status (err u105))
 (define-constant err-blacklisted (err u106))
 
+(define-constant err-not-verifier (err u201))
+(define-constant err-invalid-verification (err u202))
+(define-constant err-verification-exists (err u203))
+(define-constant err-verification-not-found (err u204))
+
 (define-data-var admin principal contract-owner)
+(define-data-var total-verifications uint u0)
+
 (define-data-var registration-enabled bool true)
 (define-data-var total-users uint u0)
 
@@ -128,5 +135,91 @@
     (begin
         (asserts! (is-eq tx-sender (var-get admin)) err-not-authorized)
         (ok (var-set admin new-admin))
+    )
+)
+
+
+
+
+(define-map authorized-verifiers principal { is-authorized: bool, reputation-score: uint })
+(define-map user-verifications { user: principal, verification-type: (string-ascii 50) } { verifier: principal, verified-at: uint, expires-at: uint, metadata: (string-ascii 200) })
+(define-map verification-counts principal uint)
+
+(define-read-only (is-authorized-verifier (verifier principal))
+    (default-to false (get is-authorized (map-get? authorized-verifiers verifier)))
+)
+
+(define-read-only (get-verification (user principal) (verification-type (string-ascii 50)))
+    (ok (map-get? user-verifications {user: user, verification-type: verification-type}))
+)
+
+(define-read-only (is-verification-valid (user principal) (verification-type (string-ascii 50)))
+    (match (map-get? user-verifications {user: user, verification-type: verification-type})
+        verification (> (get expires-at verification) stacks-block-height)
+        false
+    )
+)
+
+(define-read-only (get-user-verification-count (user principal))
+    (default-to u0 (map-get? verification-counts user))
+)
+
+(define-read-only (get-verifier-reputation (verifier principal))
+    (default-to u0 (get reputation-score (map-get? authorized-verifiers verifier)))
+)
+
+(define-public (authorize-verifier (verifier principal))
+    (begin
+        (asserts! (is-eq tx-sender (var-get admin)) err-not-authorized)
+        (map-set authorized-verifiers verifier {is-authorized: true, reputation-score: u100})
+        (ok true)
+    )
+)
+
+(define-public (revoke-verifier (verifier principal))
+    (begin
+        (asserts! (is-eq tx-sender (var-get admin)) err-not-authorized)
+        (map-set authorized-verifiers verifier {is-authorized: false, reputation-score: u0})
+        (ok true)
+    )
+)
+
+(define-public (verify-user (user principal) (verification-type (string-ascii 50)) (duration-blocks uint) (metadata (string-ascii 200)))
+    (let
+        (
+            (verifier tx-sender)
+            (current-block stacks-block-height)
+            (expires-at (+ current-block duration-blocks))
+        )
+        (asserts! (is-authorized-verifier verifier) err-not-verifier)
+        (asserts! (is-none (map-get? user-verifications {user: user, verification-type: verification-type})) err-verification-exists)
+        
+        (map-set user-verifications
+            {user: user, verification-type: verification-type}
+            {
+                verifier: verifier,
+                verified-at: current-block,
+                expires-at: expires-at,
+                metadata: metadata
+            }
+        )
+        
+        (map-set verification-counts user (+ (get-user-verification-count user) u1))
+        (var-set total-verifications (+ (var-get total-verifications) u1))
+        (ok true)
+    )
+)
+
+(define-public (revoke-verification (user principal) (verification-type (string-ascii 50)))
+    (let
+        (
+            (verifier tx-sender)
+            (verification (unwrap! (map-get? user-verifications {user: user, verification-type: verification-type}) err-verification-not-found))
+        )
+        (asserts! (or (is-eq verifier (get verifier verification)) (is-eq verifier (var-get admin))) err-not-authorized)
+        
+        (map-delete user-verifications {user: user, verification-type: verification-type})
+        (map-set verification-counts user (- (get-user-verification-count user) u1))
+        (ok true)
     )
 )
