@@ -223,3 +223,53 @@
         (ok true)
     )
 )
+
+(define-map user-reputation-scores principal uint)
+
+(define-read-only (calculate-user-reputation (user principal))
+    (match (map-get? user-profiles user)
+        profile (let
+            (
+                (verification-count (get-user-verification-count user))
+                (account-age (- stacks-block-height (get registered-at profile)))
+                (age-bonus (if (> account-age u1000) u20 (/ account-age u50)))
+                (verification-bonus (* verification-count u15))
+                (base-score u50)
+            )
+            (ok (+ base-score age-bonus verification-bonus))
+        )
+        (ok u0)
+    )
+)
+
+(define-read-only (get-user-reputation (user principal))
+    (default-to u0 (map-get? user-reputation-scores user))
+)
+
+(define-public (update-user-reputation (user principal))
+    (let
+        (
+            (calculated-reputation (unwrap! (calculate-user-reputation user) (err u400)))
+        )
+        (map-set user-reputation-scores user calculated-reputation)
+        (ok calculated-reputation)
+    )
+)
+
+(define-read-only (get-reputation-tier (user principal))
+    (let
+        (
+            (reputation (get-user-reputation user))
+        )
+        (if (>= reputation u150)
+            (ok "premium")
+            (if (>= reputation u100)
+                (ok "verified")
+                (if (>= reputation u50)
+                    (ok "standard")
+                    (ok "basic")
+                )
+            )
+        )
+    )
+)
