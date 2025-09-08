@@ -273,3 +273,91 @@
         )
     )
 )
+
+(define-constant err-delegation-not-found (err u301))
+(define-constant err-delegation-exists (err u302))
+(define-constant err-invalid-delegation (err u303))
+
+(define-map user-delegations { delegator: principal, delegate: principal } { permissions: (list 10 (string-ascii 20)), granted-at: uint, expires-at: uint })
+(define-map delegate-count principal uint)
+
+(define-read-only (has-delegation-permission (delegator principal) (delegate principal) (permission (string-ascii 20)))
+    (match (map-get? user-delegations {delegator: delegator, delegate: delegate})
+        delegation (and 
+            (> (get expires-at delegation) stacks-block-height)
+            (is-some (index-of (get permissions delegation) permission))
+        )
+        false
+    )
+)
+
+(define-read-only (get-delegation (delegator principal) (delegate principal))
+    (ok (map-get? user-delegations {delegator: delegator, delegate: delegate}))
+)
+
+(define-read-only (get-delegate-count (delegator principal))
+    (default-to u0 (map-get? delegate-count delegator))
+)
+
+(define-read-only (is-delegation-active (delegator principal) (delegate principal))
+    (match (map-get? user-delegations {delegator: delegator, delegate: delegate})
+        delegation (> (get expires-at delegation) stacks-block-height)
+        false
+    )
+)
+
+(define-public (grant-delegation (delegate principal) (permissions (list 10 (string-ascii 20))) (duration-blocks uint))
+    (let
+        (
+            (delegator tx-sender)
+            (current-block stacks-block-height)
+            (expires-at (+ current-block duration-blocks))
+        )
+        (asserts! (not (is-eq delegator delegate)) err-invalid-delegation)
+        (asserts! (> (len permissions) u0) err-invalid-delegation)
+        (asserts! (> duration-blocks u0) err-invalid-delegation)
+        (asserts! (is-none (map-get? user-delegations {delegator: delegator, delegate: delegate})) err-delegation-exists)
+        
+        (map-set user-delegations
+            {delegator: delegator, delegate: delegate}
+            {
+                permissions: permissions,
+                granted-at: current-block,
+                expires-at: expires-at
+            }
+        )
+        
+        (map-set delegate-count delegator (+ (get-delegate-count delegator) u1))
+        (ok true)
+    )
+)
+
+(define-public (revoke-delegation (delegate principal))
+    (let
+        (
+            (delegator tx-sender)
+        )
+        (asserts! (is-some (map-get? user-delegations {delegator: delegator, delegate: delegate})) err-delegation-not-found)
+        
+        (map-delete user-delegations {delegator: delegator, delegate: delegate})
+        (map-set delegate-count delegator (- (get-delegate-count delegator) u1))
+        (ok true)
+    )
+)
+
+(define-public (update-status-delegated (user principal) (new-status (string-ascii 100)))
+    (let
+        (
+            (delegate tx-sender)
+            (current-profile (unwrap! (map-get? user-profiles user) err-not-registered))
+        )
+        (asserts! (has-delegation-permission user delegate "update-status") err-not-authorized)
+        (asserts! (not (is-user-blacklisted user)) err-blacklisted)
+        
+        (map-set user-profiles
+            user
+            (merge current-profile {status: new-status})
+        )
+        (ok true)
+    )
+)
