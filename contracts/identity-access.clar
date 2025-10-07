@@ -361,3 +361,124 @@
         (ok true)
     )
 )
+
+(define-constant err-recovery-not-found (err u401))
+(define-constant err-recovery-exists (err u402))
+(define-constant err-invalid-recovery (err u403))
+(define-constant err-recovery-pending (err u404))
+(define-constant err-recovery-cooldown (err u405))
+
+(define-constant recovery-timelock u144)
+
+(define-map recovery-addresses { owner: principal, recovery-address: principal } { added-at: uint, is-active: bool })
+(define-map recovery-requests principal { new-owner: principal, requested-at: uint, requested-by: principal })
+(define-map recovery-address-count principal uint)
+
+(define-read-only (get-recovery-address-count (owner principal))
+    (default-to u0 (map-get? recovery-address-count owner))
+)
+
+(define-read-only (is-recovery-address (owner principal) (recovery-address principal))
+    (default-to false (get is-active (map-get? recovery-addresses {owner: owner, recovery-address: recovery-address})))
+)
+
+(define-read-only (get-recovery-request (owner principal))
+    (ok (map-get? recovery-requests owner))
+)
+
+(define-read-only (can-execute-recovery (owner principal))
+    (match (map-get? recovery-requests owner)
+        request (>= (- stacks-block-height (get requested-at request)) recovery-timelock)
+        false
+    )
+)
+
+(define-public (add-recovery-address (recovery-address principal))
+    (let
+        (
+            (owner tx-sender)
+        )
+        (asserts! (not (is-eq owner recovery-address)) err-invalid-recovery)
+        (asserts! (< (get-recovery-address-count owner) u5) err-invalid-recovery)
+        (asserts! (is-none (map-get? recovery-addresses {owner: owner, recovery-address: recovery-address})) err-recovery-exists)
+        
+        (map-set recovery-addresses
+            {owner: owner, recovery-address: recovery-address}
+            {added-at: stacks-block-height, is-active: true}
+        )
+        
+        (map-set recovery-address-count owner (+ (get-recovery-address-count owner) u1))
+        (ok true)
+    )
+)
+
+(define-public (remove-recovery-address (recovery-address principal))
+    (let
+        (
+            (owner tx-sender)
+        )
+        (asserts! (is-some (map-get? recovery-addresses {owner: owner, recovery-address: recovery-address})) err-recovery-not-found)
+        
+        (map-delete recovery-addresses {owner: owner, recovery-address: recovery-address})
+        (map-set recovery-address-count owner (- (get-recovery-address-count owner) u1))
+        (ok true)
+    )
+)
+
+(define-public (initiate-recovery (owner principal))
+    (let
+        (
+            (recovery-address tx-sender)
+        )
+        (asserts! (is-recovery-address owner recovery-address) err-not-authorized)
+        (asserts! (is-none (map-get? recovery-requests owner)) err-recovery-pending)
+        
+        (map-set recovery-requests
+            owner
+            {
+                new-owner: recovery-address,
+                requested-at: stacks-block-height,
+                requested-by: recovery-address
+            }
+        )
+        (ok true)
+    )
+)
+
+(define-public (execute-recovery (old-owner principal))
+    (let
+        (
+            (recovery-address tx-sender)
+            (request (unwrap! (map-get? recovery-requests old-owner) err-recovery-not-found))
+            (user-profile (unwrap! (map-get? user-profiles old-owner) err-not-registered))
+        )
+        (asserts! (is-eq recovery-address (get requested-by request)) err-not-authorized)
+        (asserts! (can-execute-recovery old-owner) err-recovery-cooldown)
+        
+        (map-delete user-profiles old-owner)
+        (map-set user-profiles
+            recovery-address
+            user-profile
+        )
+        
+        (map-set usernames
+            {username: (get username user-profile)}
+            {owner: recovery-address}
+        )
+        
+        (map-delete recovery-requests old-owner)
+        (ok true)
+    )
+)
+
+(define-public (cancel-recovery)
+    (let
+        (
+            (owner tx-sender)
+        )
+        (asserts! (is-some (map-get? recovery-requests owner)) err-recovery-not-found)
+        
+        (map-delete recovery-requests owner)
+        (ok true)
+    )
+)
