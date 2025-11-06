@@ -1,4 +1,28 @@
 (define-constant contract-owner tx-sender)
+
+(define-map role-memberships { role: (buff 32), member: principal } { active: bool })
+
+(define-public (grant (role (buff 32)) (member principal))
+  (if (is-eq tx-sender contract-owner)
+    (begin
+      (map-set role-memberships { role: role, member: member } { active: true })
+      (ok true))
+    (err u1)))
+
+(define-public (revoke (role (buff 32)) (member principal))
+  (if (is-eq tx-sender contract-owner)
+    (begin
+      (map-delete role-memberships { role: role, member: member })
+      (ok true))
+    (err u1)))
+
+(define-read-only (has-role (role (buff 32)) (member principal))
+  (match (map-get? role-memberships { role: role, member: member })
+    entry (get active entry)
+    false))
+
+(define-read-only (is-owner (who principal))
+  (is-eq who contract-owner))
 (define-constant err-not-authorized (err u100))
 (define-constant err-username-taken (err u101))
 (define-constant err-invalid-username (err u102))
